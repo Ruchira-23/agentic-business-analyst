@@ -1,4 +1,4 @@
-def percent_change(old_val: float|None , new_val: float|None )-> float | None:
+def percent_change(old_val: float , new_val: float )-> float | None:
     """
     Calculate the percentage change between an old and new value.
 
