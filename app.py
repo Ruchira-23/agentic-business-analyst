@@ -1,3 +1,4 @@
+
 import streamlit as st
 import pandas as pd
 from dotenv import load_dotenv
@@ -5,7 +6,9 @@ from google import genai
 from google.genai import types
 from datatools import get_revenue
 from analytics import percent_change
+from activity import track_activity, get_activity
 import os
+
 
 # -----------------------------------
 # PAGE CONFIGURATION
@@ -18,12 +21,94 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+
+# -----------------------------------
+# AGENT ACTIVITY DISPLAY
+# -----------------------------------
+
+def display_agent_activity(activities):
+    """
+    Display the recorded tool executions associated
+    with an individual chatbot response.
+    """
+
+    with st.expander(
+        f"🔍 Agent Execution History ({len(activities)} executions)",
+        expanded=False
+    ):
+
+        if not activities:
+            st.caption(
+                "No tool executions recorded for this response."
+            )
+            return
+
+        for index, activity in enumerate(activities, start=1):
+
+            tool = activity["tool"]
+            inputs = activity["inputs"]
+            result = activity["result"]
+
+            if tool == "get_revenue":
+
+                st.markdown(f"**{index}. Retrieve Revenue**")
+
+                st.caption(
+                    f"{inputs['department']} | {inputs['month']}"
+                )
+
+                if result["status"] == "success":
+                    st.markdown(
+                        f"Revenue: **${result['revenue']:,.0f}**"
+                    )
+                else:
+                    st.warning(
+                        "Requested revenue data not available."
+                    )
+
+                st.caption(
+                    f"Data source: {inputs['source'].upper()}"
+                )
+
+            elif tool == "percent_change":
+
+                st.markdown(
+                    f"**{index}. Calculate Percentage Change**"
+                )
+
+                st.caption(
+                    f"Baseline: {inputs['old_val']} | "
+                    f"Target: {inputs['new_val']}"
+                )
+
+                if result is not None:
+                    st.markdown(
+                        f"Percentage change: **{result:.2f}%**"
+                    )
+                else:
+                    st.warning(
+                        "Percentage change cannot be calculated."
+                    )
+
+            else:
+                st.markdown(f"**{index}. {tool}**")
+                st.write(activity)
+
+            if index < len(activities):
+                st.divider()
+
+
+# -----------------------------------
+# ENVIRONMENT CONFIGURATION
+# -----------------------------------
+
 load_dotenv()
 api_key = os.getenv("GEMINI_API_KEY")
 
 if not api_key:
     st.error("GEMINI_API_KEY is missing")
     st.stop()
+
 
 # -----------------------------------
 # GEMINI INITIALIZATION
@@ -55,11 +140,13 @@ if "chat" not in st.session_state:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+
 # -----------------------------------
 # LOAD BUSINESS DATA
 # -----------------------------------
 
 df = pd.read_csv("business_data.csv")
+
 
 # -----------------------------------
 # SIDEBAR
@@ -122,11 +209,13 @@ with st.sidebar:
         "or confidential business information."
     )
 
+
 # -----------------------------------
 # HEADER
 # -----------------------------------
 
 st.title("InsightAI")
+
 st.markdown(
     "### Healthcare Business Intelligence Copilot"
 )
@@ -136,6 +225,7 @@ st.caption(
 )
 
 st.divider()
+
 
 # -----------------------------------
 # KPI DASHBOARD
@@ -154,6 +244,9 @@ july_visits = july["visits"].sum()
 
 june_fte = june["fte"].sum()
 july_fte = july["fte"].sum()
+
+# Dashboard calculations occur outside track_activity(),
+# so they are excluded from the agent execution history.
 
 revenue_change = percent_change(
     june_revenue, july_revenue
@@ -197,6 +290,7 @@ with col3:
         border=True
     )
 
+
 # -----------------------------------
 # REVENUE VISUALIZATION
 # -----------------------------------
@@ -221,6 +315,7 @@ with st.expander(
         color=["#A4BBD1", "#2463A0"]
     )
 
+
 # -----------------------------------
 # SOURCE DATA
 # -----------------------------------
@@ -233,6 +328,7 @@ with st.expander("🗂️ View Business Dataset"):
     )
 
 st.divider()
+
 
 # -----------------------------------
 # CHAT INTERFACE
@@ -247,10 +343,28 @@ if not st.session_state.messages:
         "and month-over-month performance."
     )
 
+
+# -----------------------------------
+# DISPLAY PREVIOUS CHAT MESSAGES
+# -----------------------------------
+
 for message in st.session_state.messages:
-    st.chat_message(
-        message["role"]
-    ).write(message["content"])
+
+    with st.chat_message(message["role"]):
+
+        st.write(message["content"])
+
+        # Display the saved activity history associated
+        # with each previous assistant response.
+        if message["role"] == "assistant":
+            display_agent_activity(
+                message.get("activity", [])
+            )
+
+
+# -----------------------------------
+# HANDLE NEW USER REQUEST
+# -----------------------------------
 
 user_input = st.chat_input(
     "Ask me about your business data..."
@@ -270,26 +384,54 @@ if user_input and user_input.strip():
         with st.spinner(
             "Analyzing your business data..."
         ):
+
             try:
-                response = (
-                    st.session_state.chat.send_message(
-                        user_input
+
+                # Activate tracking only for the current
+                # agent request to exclude unrelated
+                # dashboard calculations.
+                with track_activity():
+
+                    response = (
+                        st.session_state.chat.send_message(
+                            user_input
+                        )
                     )
-                )
+
+                    # Save a copy of the activity log before
+                    # the tracking context is restored.
+                    agent_activity = get_activity()
 
                 answer = response.text
 
+                if not answer:
+                    answer = (
+                        "The agent did not return a text response. "
+                        "Please review the execution history "
+                        "or try asking again."
+                    )
+
+                # Display the latest chatbot response.
                 st.write(answer)
 
+                # Display actual tool execution history.
+                display_agent_activity(agent_activity)
+
+                # Preserve both the response and its activity
+                # history across Streamlit reruns.
                 st.session_state.messages.append({
                     "role": "assistant",
-                    "content": answer
+                    "content": answer,
+                    "activity": agent_activity
                 })
 
             except Exception as e:
-                st.error(
-                    f"Agent request failed: {e}"
-                )
+                st.error(f"Agent request failed: {e}")
+
+
+# -----------------------------------
+# FOOTER
+# -----------------------------------
 
 st.divider()
 
